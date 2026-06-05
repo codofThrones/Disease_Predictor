@@ -30,7 +30,6 @@ MODEL_FILES = {
     "random_forest": "random_forest.pkl",
     "xgboost": "xgboost.pkl",
     "decision_tree": "decision_tree.pkl",
-    "knn": "knn.pkl",
     "logistic_regression": "logistic_regression.pkl",
     "naive_bayes": "naive_bayes.pkl",
 }

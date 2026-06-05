@@ -1,0 +1,44 @@
+# ── Python cache ──
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# ── Environment ──
+.env
+.env.*
+!.env.example
+
+# ── Git ──
+.git
+.gitignore
+.gitattributes
+
+# ── IDE ──
+.vscode/
+.idea/
+
+# ── Database (recreated at startup) ──
+*.db
+*.sqlite3
+
+# ── Generated reports (mounted as volume) ──
+generated_reports/
+
+# ── Documentation ──
+*.md
+LICENSE
+
+# ── KNN model (removed from production) ──
+saved_artifacts/knn.pkl
+
+# ── Tests ──
+tests/
+.coverage
+htmlcov/
+
+# ── Build artifacts ──
+dist/
+build/

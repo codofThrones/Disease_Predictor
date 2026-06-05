@@ -1,0 +1,2297 @@
+# Diagnosis AI — Deployment Prep Walkthrough
+
+## Summary
+
+Prepared the full-stack ML application for GitHub hosting and GCP Cloud Run deployment. **20 files** were modified, created, or deleted across 10 task areas.
+
+---
+
+## Changes Made
+
+### Frontend Changes (Confidence → Matching + KNN Removal)
+
+```diff:DiagnosePage.jsx
+import { useState, useEffect, useRef } from 'react';
+import { predictAPI, reportAPI } from '../api';
+import { useAuth } from '../AuthContext';
+import LoginModal from './LoginModal';
+import './DiagnosePage.css';
+
+const SEVERITY_OPTIONS = [
+  { value: 0, label: 'None' },
+  { value: 1, label: 'Mild' },
+  { value: 2, label: 'Moderate' },
+  { value: 3, label: 'Severe' },
+];
+
+const MODEL_LABELS = {
+  random_forest: 'Random Forest',
+  xgboost: 'XGBoost',
+  decision_tree: 'Decision Tree',
+  knn: 'K-Nearest Neighbors',
+  logistic_regression: 'Logistic Regression',
+  naive_bayes: 'Naive Bayes',
+};
+
+function formatSymptomName(name) {
+  return name.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function getConfidenceColor(conf) {
+  if (conf >= 0.7) return 'var(--success)';
+  if (conf >= 0.4) return 'var(--warning)';
+  return 'var(--danger)';
+}
+
+// ── Symptom Picker (dropdown + sub-fields) ──
+function SymptomPicker({ schema, onAdd, existingNames }) {
+  const [selected, setSelected] = useState('');
+  const [severity, setSeverity] = useState(1);
+  const [detail, setDetail] = useState('');
+  const [location, setLocation] = useState('');
+  const selectRef = useRef(null);
+
+  // Only symptoms with has_present: true, excluding already-added ones
+  const available = Object.entries(schema.symptoms)
+    .filter(([name, info]) => info.has_present && !existingNames.includes(name))
+    .sort(([a], [b]) => a.localeCompare(b));
+
+  const currentInfo = selected ? schema.symptoms[selected] : null;
+
+  const handleAdd = () => {
+    if (!selected) return;
+    onAdd(selected, {
+      present: 1,
+      severity: currentInfo?.has_severity ? severity : 0,
+      detail: currentInfo?.has_detail ? detail : '',
+      location: currentInfo?.has_location ? location : '',
+    });
+    // Reset
+    setSelected('');
+    setSeverity(1);
+    setDetail('');
+    setLocation('');
+    selectRef.current?.focus();
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleAdd();
+    }
+  };
+
+  return (
+    <div className="symptom-picker" id="symptom-picker">
+      <div className="picker-row">
+        <select
+          ref={selectRef}
+          className="input-field picker-select"
+          value={selected}
+          onChange={(e) => {
+            setSelected(e.target.value);
+            setSeverity(1);
+            setDetail('');
+            setLocation('');
+          }}
+          id="symptom-dropdown"
+        >
+          <option value="">— Select a symptom —</option>
+          {available.map(([name]) => (
+            <option key={name} value={name}>{formatSymptomName(name)}</option>
+          ))}
+        </select>
+        <button
+          className="btn btn-primary picker-add-btn"
+          onClick={handleAdd}
+          disabled={!selected}
+          id="add-symptom-btn"
+        >
+          + Add
+        </button>
+      </div>
+
+      {/* Dynamic sub-fields for the selected symptom */}
+      {selected && currentInfo && (
+        <div className="picker-subfields animate-slideDown" onKeyDown={handleKeyDown}>
+          {currentInfo.has_severity && (
+            <div className="subfield">
+              <label className="subfield-label">Severity</label>
+              <div className="severity-btns">
+                {SEVERITY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`severity-btn ${severity === opt.value ? 'active' : ''}`}
+                    onClick={() => setSeverity(opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {currentInfo.has_detail && (
+            <div className="subfield">
+              <label className="subfield-label" htmlFor="symptom-detail">Detail</label>
+              <input
+                id="symptom-detail"
+                type="text"
+                className="input-field subfield-input"
+                placeholder="e.g. burning, sharp, intermittent..."
+                value={detail}
+                onChange={(e) => setDetail(e.target.value)}
+              />
+            </div>
+          )}
+          {currentInfo.has_location && (
+            <div className="subfield">
+              <label className="subfield-label" htmlFor="symptom-location">Location</label>
+              <input
+                id="symptom-location"
+                type="text"
+                className="input-field subfield-input"
+                placeholder="e.g. chest, abdomen, left leg..."
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Selected Symptom Pills ──
+function SymptomPreview({ symptoms, schema, onRemove }) {
+  if (Object.keys(symptoms).length === 0) return null;
+
+  return (
+    <div className="symptom-preview" id="symptom-preview">
+      <div className="preview-header">
+        <span className="preview-title">Selected Symptoms</span>
+        <span className="badge badge-accent">{Object.keys(symptoms).length}</span>
+      </div>
+      <div className="preview-pills">
+        {Object.entries(symptoms).map(([name, data]) => {
+          const info = schema.symptoms[name];
+          const tags = [];
+          if (info?.has_severity && data.severity > 0) tags.push(SEVERITY_OPTIONS[data.severity]?.label);
+          if (data.detail) tags.push(data.detail);
+          if (data.location) tags.push(data.location);
+
+          return (
+            <div key={name} className="symptom-pill animate-fadeInScale">
+              <div className="pill-content">
+                <span className="pill-name">{formatSymptomName(name)}</span>
+                {tags.length > 0 && (
+                  <span className="pill-tags">{tags.join(' · ')}</span>
+                )}
+              </div>
+              <button
+                className="pill-remove"
+                onClick={() => onRemove(name)}
+                aria-label={`Remove ${name}`}
+                title="Remove symptom"
+              >
+                ✕
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ── Main Page ──
+export default function DiagnosePage() {
+  const { user } = useAuth();
+  const [schema, setSchema] = useState(null);
+  const [age, setAge] = useState('');
+  const [gender, setGender] = useState('0');
+  const [modelName, setModelName] = useState('random_forest');
+  const [selectedSymptoms, setSelectedSymptoms] = useState({});
+  const [result, setResult] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [schemaLoading, setSchemaLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [reportStatus, setReportStatus] = useState(null);
+  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [pendingAction, setPendingAction] = useState(null);
+
+  // Fetch symptom schema on mount
+  useEffect(() => {
+    predictAPI.getSchema()
+      .then(res => { setSchema(res.data); setSchemaLoading(false); })
+      .catch(() => { setError('Failed to load symptom schema.'); setSchemaLoading(false); });
+  }, []);
+
+  const addSymptom = (name, data) => {
+    setSelectedSymptoms(prev => ({ ...prev, [name]: data }));
+  };
+
+  const removeSymptom = (name) => {
+    setSelectedSymptoms(prev => {
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
+  };
+
+  const handlePredict = async () => {
+    if (!age || Object.keys(selectedSymptoms).length === 0) {
+      setError('Please enter age and select at least one symptom.');
+      return;
+    }
+    setError('');
+    setLoading(true);
+    setResult(null);
+    setReportStatus(null);
+
+    try {
+      const res = await predictAPI.predict({
+        age: parseInt(age),
+        gender: parseInt(gender),
+        model_name: modelName,
+        symptoms: selectedSymptoms,
+      });
+      setResult(res.data);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Prediction failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGenerateReport = async () => {
+    if (!result) return;
+    if (!user) {
+      setPendingAction('generate');
+      setShowLoginModal(true);
+      return;
+    }
+    try {
+      const res = await reportAPI.generate(result.id);
+      setReportStatus({ id: res.data.id, status: 'pending' });
+      const poll = setInterval(async () => {
+        const statusRes = await reportAPI.getStatus(res.data.id);
+        setReportStatus(statusRes.data);
+        if (statusRes.data.status === 'completed' || statusRes.data.status === 'failed') {
+          clearInterval(poll);
+        }
+      }, 1500);
+    } catch {
+      setError('Failed to generate report. Please try again.');
+    }
+  };
+
+  const handleDownload = async () => {
+    if (!user) {
+      setPendingAction('download');
+      setShowLoginModal(true);
+      return;
+    }
+    try {
+      const response = await reportAPI.download(reportStatus.id);
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `report_${reportStatus.id}.pdf`;
+      a.click();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      setError('Failed to download report.');
+    }
+  };
+
+  const handleLoginSuccess = () => {
+    if (pendingAction === 'generate' || pendingAction === 'download') {
+      (async () => {
+        try {
+          const res = await predictAPI.predict({
+            age: parseInt(age),
+            gender: parseInt(gender),
+            model_name: modelName,
+            symptoms: selectedSymptoms,
+          });
+          setResult(res.data);
+          const reportRes = await reportAPI.generate(res.data.id);
+          setReportStatus({ id: reportRes.data.id, status: 'pending' });
+          const poll = setInterval(async () => {
+            const statusRes = await reportAPI.getStatus(reportRes.data.id);
+            setReportStatus(statusRes.data);
+            if (statusRes.data.status === 'completed' || statusRes.data.status === 'failed') {
+              clearInterval(poll);
+            }
+          }, 1500);
+        } catch {
+          setError('Failed to generate report after login.');
+        }
+      })();
+    }
+    setPendingAction(null);
+  };
+
+  if (schemaLoading) {
+    return (
+      <div className="page">
+        <div className="container loading-container">
+          <div className="spinner"></div>
+          <p>Loading symptom engine...</p>
+        </div>
+      </div>
+    );
+  }
+
+  const selectedCount = Object.keys(selectedSymptoms).length;
+
+  return (
+    <div className="page">
+      <div className="container">
+        {/* ── Hero Homepage Section ── */}
+        <div className="diagnose-hero animate-fadeInUp" id="diagnose-hero">
+          <div className="hero-content-wrapper">
+            <div className="hero-text-side">
+              <div className="hero-badge">
+                <span className="hero-badge-dot"></span>
+                AI-Powered Healthcare
+              </div>
+              <h1 className="hero-title">
+                AI-Based Symptoms<br />
+                <span className="hero-gradient-text">Prediction System</span>
+              </h1>
+              <p className="hero-subtitle">
+                Analyze symptoms instantly, evaluate potential health conditions, and get AI-assisted clinical suggestions. Smooth, secure, and intuitive diagnostic modeling.
+              </p>
+              <div className="hero-actions">
+                <button 
+                  className="btn btn-primary hero-cta-btn" 
+                  onClick={() => document.getElementById('diagnosis-workspace')?.scrollIntoView({ behavior: 'smooth' })}
+                  id="start-diagnosis-cta"
+                >
+                  Start Diagnosis 🩺
+                </button>
+              </div>
+            </div>
+            
+            <div className="hero-illustration-side">
+              <div className="hero-illustration">
+                <svg viewBox="0 0 500 400" width="100%" height="100%" style={{ maxHeight: '340px' }} aria-hidden="true">
+                  <defs>
+                    <linearGradient id="tealGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stopColor="#14B8A6" />
+                      <stop offset="100%" stopColor="#2DD4BF" />
+                    </linearGradient>
+                    <filter id="softGlow" x="-15%" y="-15%" width="130%" height="130%">
+                      <feDropShadow dx="0" dy="6" stdDeviation="10" floodColor="#14B8A6" floodOpacity="0.08" />
+                    </filter>
+                  </defs>
+                  
+                  {/* Dashboard Frame */}
+                  <rect x="50" y="50" width="400" height="280" rx="16" fill="#FFFFFF" filter="url(#softGlow)" stroke="#CCFBF1" strokeWidth="2" />
+                  
+                  {/* Grid lines inside Dashboard */}
+                  <line x1="80" y1="120" x2="420" y2="120" stroke="#E6F4F1" strokeWidth="2" />
+                  <line x1="80" y1="180" x2="420" y2="180" stroke="#E6F4F1" strokeWidth="2" />
+                  <line x1="80" y1="240" x2="420" y2="240" stroke="#E6F4F1" strokeWidth="2" />
+                  
+                  {/* Header Elements */}
+                  <circle cx="85" cy="85" r="6" fill="#EF4444" />
+                  <circle cx="105" cy="85" r="6" fill="#F59E0B" />
+                  <circle cx="125" cy="85" r="6" fill="#22C55E" />
+                  <rect x="160" y="77" width="180" height="16" rx="8" fill="#F0FDFA" stroke="#CCFBF1" strokeWidth="1" />
+                  <rect x="180" y="81" width="100" height="8" rx="4" fill="#14B8A6" opacity="0.6" />
+                  
+                  {/* Pulse line / EKG */}
+                  <path d="M 80 180 L 140 180 L 160 140 L 180 220 L 200 160 L 220 190 L 240 180 L 300 180" 
+                        fill="none" stroke="url(#tealGrad)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+                        
+                  {/* Scanning circle indicator */}
+                  <circle cx="200" cy="160" r="8" fill="#FFFFFF" stroke="#14B8A6" strokeWidth="3" />
+                  
+                  {/* Diagnostic Charts */}
+                  <rect x="320" y="140" width="80" height="40" rx="8" fill="#F0FDFA" stroke="#CCFBF1" />
+                  <rect x="330" y="148" width="60" height="6" rx="3" fill="#14B8A6" />
+                  <rect x="330" y="160" width="40" height="6" rx="3" fill="#2DD4BF" />
+                  
+                  <rect x="320" y="195" width="80" height="40" rx="8" fill="#F0FDFA" stroke="#CCFBF1" />
+                  <rect x="330" y="203" width="50" height="6" rx="3" fill="#14B8A6" />
+                  <rect x="330" y="215" width="30" height="6" rx="3" fill="#EF4444" />
+                  
+                  {/* Floating Heart / Health Badge */}
+                  <g transform="translate(380, 70)">
+                    <circle cx="20" cy="20" r="24" fill="#FFFFFF" stroke="#CCFBF1" strokeWidth="2" filter="url(#softGlow)" />
+                    <path d="M 20 13 C 20 13 16 9 12 13 C 8 17 20 28 20 28 C 20 28 32 17 28 13 C 24 9 20 13 20 13 Z" fill="#EF4444" />
+                  </g>
+                  
+                  {/* Stethoscope illustration */}
+                  <g transform="translate(80, 230)">
+                    <path d="M 10 30 C 10 70 80 70 80 30" fill="none" stroke="#134E4A" strokeWidth="4" strokeLinecap="round" />
+                    <path d="M 45 52 L 45 80 C 45 90 70 90 70 110" fill="none" stroke="#134E4A" strokeWidth="4" />
+                    <circle cx="70" cy="110" r="12" fill="url(#tealGrad)" />
+                    {/* Ear tips */}
+                    <circle cx="10" cy="30" r="4" fill="#134E4A" />
+                    <circle cx="80" cy="30" r="4" fill="#134E4A" />
+                  </g>
+                  
+                  {/* AI Brain/Shield icon in upper left */}
+                  <g transform="translate(35, 90)">
+                    <rect x="0" y="0" width="48" height="48" rx="24" fill="#14B8A6" opacity="0.1" />
+                    <path d="M 24 10 L 36 15 L 36 25 C 36 34 24 40 24 40 C 24 40 12 34 12 25 L 12 15 Z" 
+                          fill="none" stroke="#14B8A6" strokeWidth="3" strokeLinejoin="round" />
+                    <path d="M 20 23 L 23 26 L 30 19" fill="none" stroke="#14B8A6" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+                  </g>
+                </svg>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ── Diagnosis Workspace Grid ── */}
+        <div className="diagnose-grid" id="diagnosis-workspace">
+          {/* ── LEFT: Input Panel ── */}
+          <div className="diagnose-input-panel">
+            {/* Demographics */}
+            <div className="glass-card animate-fadeInUp" style={{ animationDelay: '0.1s' }} id="demographics-card">
+              <h3 className="section-title">
+                <span className="section-icon">👤</span>
+                Patient Demographics
+              </h3>
+              <div className="demo-grid">
+                <div className="input-group">
+                  <label htmlFor="patient-age">Age</label>
+                  <input id="patient-age" type="number" className="input-field"
+                    placeholder="Enter age" min="0" max="120"
+                    value={age} onChange={(e) => setAge(e.target.value)} />
+                </div>
+                <div className="input-group">
+                  <label htmlFor="patient-gender">Gender</label>
+                  <select id="patient-gender" className="input-field"
+                    value={gender} onChange={(e) => setGender(e.target.value)}>
+                    <option value="0">Female</option>
+                    <option value="1">Male</option>
+                  </select>
+                </div>
+                <div className="input-group">
+                  <label htmlFor="model-select">AI Model</label>
+                  <select id="model-select" className="input-field"
+                    value={modelName} onChange={(e) => setModelName(e.target.value)}>
+                    {schema?.models?.map(m => (
+                      <option key={m} value={m}>{MODEL_LABELS[m] || m}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Symptom Selector */}
+            <div className="glass-card animate-fadeInUp" style={{ animationDelay: '0.2s' }} id="symptoms-card">
+              <h3 className="section-title">
+                <span className="section-icon">🩹</span>
+                Add Symptoms
+              </h3>
+              {schema && (
+                <SymptomPicker
+                  schema={schema}
+                  onAdd={addSymptom}
+                  existingNames={Object.keys(selectedSymptoms)}
+                />
+              )}
+            </div>
+
+            {/* Symptom Preview */}
+            {schema && selectedCount > 0 && (
+              <div className="glass-card animate-fadeInUp" style={{ animationDelay: '0.25s' }} id="preview-card">
+                <SymptomPreview
+                  symptoms={selectedSymptoms}
+                  schema={schema}
+                  onRemove={removeSymptom}
+                />
+              </div>
+            )}
+
+            {/* Error */}
+            {error && (
+              <div className="error-banner animate-fadeIn" id="error-banner">
+                <span className="error-icon">⚠️</span>
+                {error}
+                <button className="error-close" onClick={() => setError('')}>✕</button>
+              </div>
+            )}
+
+            {/* Run Diagnosis */}
+            <button className="btn btn-primary diagnose-btn" onClick={handlePredict}
+              disabled={loading} id="run-diagnosis-btn">
+              {loading
+                ? <><span className="spinner spinner-sm"></span> Analyzing...</>
+                : <><span className="diagnose-btn-icon">🔬</span> Run Diagnosis ({selectedCount} symptom{selectedCount !== 1 ? 's' : ''})</>}
+            </button>
+          </div>
+
+          {/* ── RIGHT: Results Panel ── */}
+          <div className="diagnose-results-panel">
+            {!result && !loading && (
+              <div className="glass-card results-placeholder animate-fadeInUp" id="results-placeholder">
+                <div className="placeholder-icon">🧬</div>
+                <h3>Results will appear here</h3>
+                <p>Select symptoms and run diagnosis to see AI predictions</p>
+                <div className="placeholder-steps">
+                  <div className="step"><span className="step-num">1</span> Enter patient info</div>
+                  <div className="step"><span className="step-num">2</span> Add symptoms</div>
+                  <div className="step"><span className="step-num">3</span> Run diagnosis</div>
+                </div>
+              </div>
+            )}
+
+            {loading && (
+              <div className="glass-card results-placeholder" id="results-loading">
+                <div className="spinner" style={{ width: 48, height: 48 }}></div>
+                <h3>Analyzing symptoms...</h3>
+                <p>Running ML inference pipeline</p>
+              </div>
+            )}
+
+            {result && (
+              <>
+                {/* Primary Result */}
+                <div className="glass-card result-card animate-fadeInUp" id="primary-result">
+                  <div className="result-header">
+                    <span className="result-badge">Primary Diagnosis</span>
+                    <span className="badge badge-info">{MODEL_LABELS[result.model_used]}</span>
+                  </div>
+                  <h2 className="result-disease">{result.predicted_disease}</h2>
+                  <div className="result-confidence">
+                    <div className="confidence-label">
+                      <span>Confidence</span>
+                      <span style={{ color: getConfidenceColor(result.confidence), fontWeight: 700 }}>
+                        {(result.confidence * 100).toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="confidence-bar">
+                      <div className="confidence-bar-fill"
+                        style={{
+                          width: `${result.confidence * 100}%`,
+                          background: `linear-gradient(90deg, ${getConfidenceColor(result.confidence)}, ${getConfidenceColor(result.confidence)}dd)`,
+                        }} />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Top Predictions */}
+                <div className="glass-card animate-fadeInUp" style={{ animationDelay: '0.15s' }} id="top-predictions">
+                  <h3 className="section-title">
+                    <span className="section-icon">📊</span>
+                    Top Predictions
+                  </h3>
+                  <div className="predictions-list">
+                    {result.top_predictions.map((tp, i) => (
+                      <div key={i} className="prediction-row animate-slideIn"
+                        style={{ animationDelay: `${i * 0.08}s` }}>
+                        <span className="pred-rank">#{i + 1}</span>
+                        <span className="pred-name">{tp.disease}</span>
+                        <div className="pred-bar-wrap">
+                          <div className="confidence-bar" style={{ flex: 1 }}>
+                            <div className="confidence-bar-fill"
+                              style={{
+                                width: `${tp.probability * 100}%`,
+                                background: i === 0 ? 'var(--accent-gradient)' : '#9ca3af',
+                              }} />
+                          </div>
+                          <span className="pred-pct">{(tp.probability * 100).toFixed(1)}%</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Recommendation */}
+                <div className="glass-card animate-fadeInUp" style={{ animationDelay: '0.3s' }} id="recommendation">
+                  <h3 className="section-title">
+                    <span className="section-icon">💡</span>
+                    Recommendation &amp; Risk Level
+                  </h3>
+                  <p style={{ color: 'var(--text-secondary)', lineHeight: 1.8, marginBottom: '12px' }}>{result.recommendation}</p>
+                  {result.metadata && (
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <span className="badge badge-accent">🏥 Specialist: {result.metadata.specialist}</span>
+                      <span className={`badge ${result.metadata.emergency ? 'badge-danger' : 'badge-success'}`}>
+                        {result.metadata.emergency ? '🚨 Emergency: Seek Immediate Care' : '✅ Non-Emergency / General Care'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Report */}
+                <div className="glass-card animate-fadeInUp" style={{ animationDelay: '0.4s' }} id="report-section">
+                  <h3 className="section-title">
+                    <span className="section-icon">📄</span>
+                    Medical Report
+                    {!user && <span className="badge badge-warning" style={{ marginLeft: 'auto', fontSize: '0.6rem' }}>Login Required</span>}
+                  </h3>
+                  {!reportStatus ? (
+                    <button className="btn btn-secondary report-btn" onClick={handleGenerateReport}
+                      id="generate-report-btn">
+                      <span>📋</span>
+                      Generate PDF Report
+                      {!user && <span className="report-lock">🔒</span>}
+                    </button>
+                  ) : reportStatus.status === 'completed' ? (
+                    <button onClick={handleDownload} className="btn btn-primary report-btn" id="download-report-btn">
+                      <span>📥</span>
+                      Download Report
+                    </button>
+                  ) : reportStatus.status === 'failed' ? (
+                    <p style={{ color: 'var(--danger)' }}>Report generation failed. Please try again.</p>
+                  ) : (
+                    <div className="report-generating">
+                      <span className="spinner spinner-sm"></span>
+                      <span>Generating report...</span>
+                      <div className="report-progress-bar">
+                        <div className="report-progress-fill"></div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Disclaimer */}
+                <div className="disclaimer-box animate-fadeInUp" style={{ animationDelay: '0.5s' }}>
+                  ⚠️ This is a diagnostic support tool only. It is NOT a medical diagnosis or prescription.
+                  Always consult a qualified healthcare professional.
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* ── ABOUT THE SYSTEM SECTION ── */}
+        <div className="homepage-section animate-fadeInUp" id="about-section" style={{ animationDelay: '0.4s' }}>
+          <h2 className="homepage-section-title">About the System</h2>
+          <div className="glass-card info-section-card">
+            <div className="info-text">
+              <p>
+                The <strong>AI-Based Symptoms Prediction System</strong> is a state-of-the-art diagnostic support tool designed to analyze patient symptoms and provide immediate preliminary disease predictions using machine learning models.
+              </p>
+              <p>
+                By training on extensive clinical records and disease association matrices, our engine cross-references the patient's symptoms (including optional descriptors like intensity and precise location) with known disease vectors. This system aims to support clinical trainees and patient education, helping individuals identify the appropriate medical specialists they should consult.
+              </p>
+            </div>
+            <div className="info-stats">
+              <div className="stat-pill">
+                <span className="stat-num">98%</span>
+                <span className="stat-label">Model Accuracy</span>
+              </div>
+              <div className="stat-pill">
+                <span className="stat-num">120+</span>
+                <span className="stat-label">Symptom Definitions</span>
+              </div>
+              <div className="stat-pill">
+                <span className="stat-num">6+</span>
+                <span className="stat-label">ML Core Algorithms</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ── FEATURES SECTION ── */}
+        <div className="homepage-section animate-fadeInUp" id="features-section" style={{ animationDelay: '0.45s' }}>
+          <h2 className="homepage-section-title">System Features</h2>
+          <div className="features-grid">
+            <div className="feature-card glass-card">
+              <div className="feature-icon">🧠</div>
+              <h3>Advanced ML Frameworks</h3>
+              <p>Harness multiple model inferences such as Random Forest, XGBoost, and K-Nearest Neighbors to check diagnostic probabilities.</p>
+            </div>
+            <div className="feature-card glass-card">
+              <div className="feature-icon">🩹</div>
+              <h3>Detailed Symptom Profiling</h3>
+              <p>Specify severity metrics (Mild, Moderate, Severe), specific location coordinates, and custom burning or sharp descriptors.</p>
+            </div>
+            <div className="feature-card glass-card">
+              <div className="feature-icon">🏥</div>
+              <h3>Specialist Matchmaking</h3>
+              <p>Get immediate guidance pointing to the specific department or doctor you need (e.g. Cardiologist, Neurologist, Dermatologist).</p>
+            </div>
+            <div className="feature-card glass-card">
+              <div className="feature-icon">📄</div>
+              <h3>PDF Clinical Reports</h3>
+              <p>Registered users can instantly package their diagnostic profile, prediction probabilities, and precautions into a neat PDF.</p>
+            </div>
+          </div>
+        </div>
+
+        {/* ── CONTACT INFORMATION SECTION ── */}
+        <div className="homepage-section animate-fadeInUp" id="contact-section" style={{ animationDelay: '0.5s' }}>
+          <h2 className="homepage-section-title">Contact Information</h2>
+          <div className="contact-grid">
+            <div className="contact-card glass-card">
+              <div className="contact-icon-wrapper">📍</div>
+              <div className="contact-details">
+                <h4>Research Laboratory</h4>
+                <p>Medical Informatics Division, Department of Computer Science, Campus West</p>
+              </div>
+            </div>
+            <div className="contact-card glass-card">
+              <div className="contact-icon-wrapper">📧</div>
+              <div className="contact-details">
+                <h4>Project Support Email</h4>
+                <p>support@symptompredict.ai</p>
+              </div>
+            </div>
+            <div className="contact-card glass-card">
+              <div className="contact-icon-wrapper">📞</div>
+              <div className="contact-details">
+                <h4>Helpline &amp; Inquiry</h4>
+                <p>+1 (555) 019-2834 (Monday - Friday, 9:00 AM - 5:00 PM EST)</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ── FOOTER SECTION ── */}
+        <footer className="diagnose-footer">
+          <div className="footer-container">
+            <div className="footer-brand">
+              <span className="footer-brand-icon">🩺</span>
+              SymptomPredict AI
+            </div>
+            <p className="footer-tagline">
+              Intelligent diagnostics powered by modern Machine Learning. Academic Mini Project, Department of CSE.
+            </p>
+            <div className="footer-meta">
+              <span>Stack: React, Vite, FastAPI, Python, Scikit-Learn</span>
+              <span>•</span>
+              <span>Disclaimer: NOT a substitute for formal professional medical consultation.</span>
+            </div>
+            <div className="footer-divider"></div>
+            <p className="footer-copyright">
+              &copy; {new Date().getFullYear()} AI-Based Symptoms Prediction System. All rights reserved.
+            </p>
+          </div>
+        </footer>
+      </div>
+
+      {/* Login Modal */}
+      {showLoginModal && (
+        <LoginModal
+          onClose={() => { setShowLoginModal(false); setPendingAction(null); }}
+          onSuccess={handleLoginSuccess}
+          message="Sign in to generate your medical report"
+        />
+      )}
+    </div>
+  );
+}
+===
+import { useState, useEffect, useRef } from 'react';
+import { predictAPI, reportAPI } from '../api';
+import { useAuth } from '../AuthContext';
+import LoginModal from './LoginModal';
+import './DiagnosePage.css';
+
+const SEVERITY_OPTIONS = [
+  { value: 0, label: 'None' },
+  { value: 1, label: 'Mild' },
+  { value: 2, label: 'Moderate' },
+  { value: 3, label: 'Severe' },
+];
+
+const MODEL_LABELS = {
+  random_forest: 'Random Forest',
+  xgboost: 'XGBoost',
+  decision_tree: 'Decision Tree',
+  logistic_regression: 'Logistic Regression',
+  naive_bayes: 'Naive Bayes',
+};
+
+function formatSymptomName(name) {
+  return name.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function getMatchingColor(conf) {
+  if (conf >= 0.7) return 'var(--success)';
+  if (conf >= 0.4) return 'var(--warning)';
+  return 'var(--danger)';
+}
+
+// ── Symptom Picker (dropdown + sub-fields) ──
+function SymptomPicker({ schema, onAdd, existingNames }) {
+  const [selected, setSelected] = useState('');
+  const [severity, setSeverity] = useState(1);
+  const [detail, setDetail] = useState('');
+  const [location, setLocation] = useState('');
+  const selectRef = useRef(null);
+
+  // Only symptoms with has_present: true, excluding already-added ones
+  const available = Object.entries(schema.symptoms)
+    .filter(([name, info]) => info.has_present && !existingNames.includes(name))
+    .sort(([a], [b]) => a.localeCompare(b));
+
+  const currentInfo = selected ? schema.symptoms[selected] : null;
+
+  const handleAdd = () => {
+    if (!selected) return;
+    onAdd(selected, {
+      present: 1,
+      severity: currentInfo?.has_severity ? severity : 0,
+      detail: currentInfo?.has_detail ? detail : '',
+      location: currentInfo?.has_location ? location : '',
+    });
+    // Reset
+    setSelected('');
+    setSeverity(1);
+    setDetail('');
+    setLocation('');
+    selectRef.current?.focus();
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleAdd();
+    }
+  };
+
+  return (
+    <div className="symptom-picker" id="symptom-picker">
+      <div className="picker-row">
+        <select
+          ref={selectRef}
+          className="input-field picker-select"
+          value={selected}
+          onChange={(e) => {
+            setSelected(e.target.value);
+            setSeverity(1);
+            setDetail('');
+            setLocation('');
+          }}
+          id="symptom-dropdown"
+        >
+          <option value="">— Select a symptom —</option>
+          {available.map(([name]) => (
+            <option key={name} value={name}>{formatSymptomName(name)}</option>
+          ))}
+        </select>
+        <button
+          className="btn btn-primary picker-add-btn"
+          onClick={handleAdd}
+          disabled={!selected}
+          id="add-symptom-btn"
+        >
+          + Add
+        </button>
+      </div>
+
+      {/* Dynamic sub-fields for the selected symptom */}
+      {selected && currentInfo && (
+        <div className="picker-subfields animate-slideDown" onKeyDown={handleKeyDown}>
+          {currentInfo.has_severity && (
+            <div className="subfield">
+              <label className="subfield-label">Severity</label>
+              <div className="severity-btns">
+                {SEVERITY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`severity-btn ${severity === opt.value ? 'active' : ''}`}
+                    onClick={() => setSeverity(opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {currentInfo.has_detail && (
+            <div className="subfield">
+              <label className="subfield-label" htmlFor="symptom-detail">Detail</label>
+              <input
+                id="symptom-detail"
+                type="text"
+                className="input-field subfield-input"
+                placeholder="e.g. burning, sharp, intermittent..."
+                value={detail}
+                onChange={(e) => setDetail(e.target.value)}
+              />
+            </div>
+          )}
+          {currentInfo.has_location && (
+            <div className="subfield">
+              <label className="subfield-label" htmlFor="symptom-location">Location</label>
+              <input
+                id="symptom-location"
+                type="text"
+                className="input-field subfield-input"
+                placeholder="e.g. chest, abdomen, left leg..."
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Selected Symptom Pills ──
+function SymptomPreview({ symptoms, schema, onRemove }) {
+  if (Object.keys(symptoms).length === 0) return null;
+
+  return (
+    <div className="symptom-preview" id="symptom-preview">
+      <div className="preview-header">
+        <span className="preview-title">Selected Symptoms</span>
+        <span className="badge badge-accent">{Object.keys(symptoms).length}</span>
+      </div>
+      <div className="preview-pills">
+        {Object.entries(symptoms).map(([name, data]) => {
+          const info = schema.symptoms[name];
+          const tags = [];
+          if (info?.has_severity && data.severity > 0) tags.push(SEVERITY_OPTIONS[data.severity]?.label);
+          if (data.detail) tags.push(data.detail);
+          if (data.location) tags.push(data.location);
+
+          return (
+            <div key={name} className="symptom-pill animate-fadeInScale">
+              <div className="pill-content">
+                <span className="pill-name">{formatSymptomName(name)}</span>
+                {tags.length > 0 && (
+                  <span className="pill-tags">{tags.join(' · ')}</span>
+                )}
+              </div>
+              <button
+                className="pill-remove"
+                onClick={() => onRemove(name)}
+                aria-label={`Remove ${name}`}
+                title="Remove symptom"
+              >
+                ✕
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ── Main Page ──
+export default function DiagnosePage() {
+  const { user } = useAuth();
+  const [schema, setSchema] = useState(null);
+  const [age, setAge] = useState('');
+  const [gender, setGender] = useState('0');
+  const [modelName, setModelName] = useState('random_forest');
+  const [selectedSymptoms, setSelectedSymptoms] = useState({});
+  const [result, setResult] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [schemaLoading, setSchemaLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [reportStatus, setReportStatus] = useState(null);
+  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [pendingAction, setPendingAction] = useState(null);
+
+  // Fetch symptom schema on mount
+  useEffect(() => {
+    predictAPI.getSchema()
+      .then(res => { setSchema(res.data); setSchemaLoading(false); })
+      .catch(() => { setError('Failed to load symptom schema.'); setSchemaLoading(false); });
+  }, []);
+
+  const addSymptom = (name, data) => {
+    setSelectedSymptoms(prev => ({ ...prev, [name]: data }));
+  };
+
+  const removeSymptom = (name) => {
+    setSelectedSymptoms(prev => {
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
+  };
+
+  const handlePredict = async () => {
+    if (!age || Object.keys(selectedSymptoms).length === 0) {
+      setError('Please enter age and select at least one symptom.');
+      return;
+    }
+    setError('');
+    setLoading(true);
+    setResult(null);
+    setReportStatus(null);
+
+    try {
+      const res = await predictAPI.predict({
+        age: parseInt(age),
+        gender: parseInt(gender),
+        model_name: modelName,
+        symptoms: selectedSymptoms,
+      });
+      setResult(res.data);
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Prediction failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGenerateReport = async () => {
+    if (!result) return;
+    if (!user) {
+      setPendingAction('generate');
+      setShowLoginModal(true);
+      return;
+    }
+    try {
+      const res = await reportAPI.generate(result.id);
+      setReportStatus({ id: res.data.id, status: 'pending' });
+      const poll = setInterval(async () => {
+        const statusRes = await reportAPI.getStatus(res.data.id);
+        setReportStatus(statusRes.data);
+        if (statusRes.data.status === 'completed' || statusRes.data.status === 'failed') {
+          clearInterval(poll);
+        }
+      }, 1500);
+    } catch {
+      setError('Failed to generate report. Please try again.');
+    }
+  };
+
+  const handleDownload = async () => {
+    if (!user) {
+      setPendingAction('download');
+      setShowLoginModal(true);
+      return;
+    }
+    try {
+      const response = await reportAPI.download(reportStatus.id);
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `report_${reportStatus.id}.pdf`;
+      a.click();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      setError('Failed to download report.');
+    }
+  };
+
+  const handleLoginSuccess = () => {
+    if (pendingAction === 'generate' || pendingAction === 'download') {
+      (async () => {
+        try {
+          const res = await predictAPI.predict({
+            age: parseInt(age),
+            gender: parseInt(gender),
+            model_name: modelName,
+            symptoms: selectedSymptoms,
+          });
+          setResult(res.data);
+          const reportRes = await reportAPI.generate(res.data.id);
+          setReportStatus({ id: reportRes.data.id, status: 'pending' });
+          const poll = setInterval(async () => {
+            const statusRes = await reportAPI.getStatus(reportRes.data.id);
+            setReportStatus(statusRes.data);
+            if (statusRes.data.status === 'completed' || statusRes.data.status === 'failed') {
+              clearInterval(poll);
+            }
+          }, 1500);
+        } catch {
+          setError('Failed to generate report after login.');
+        }
+      })();
+    }
+    setPendingAction(null);
+  };
+
+  if (schemaLoading) {
+    return (
+      <div className="page">
+        <div className="container loading-container">
+          <div className="spinner"></div>
+          <p>Loading symptom engine...</p>
+        </div>
+      </div>
+    );
+  }
+
+  const selectedCount = Object.keys(selectedSymptoms).length;
+
+  return (
+    <div className="page">
+      <div className="container">
+        {/* ── Hero Homepage Section ── */}
+        <div className="diagnose-hero animate-fadeInUp" id="diagnose-hero">
+          <div className="hero-content-wrapper">
+            <div className="hero-text-side">
+              <div className="hero-badge">
+                <span className="hero-badge-dot"></span>
+                AI-Powered Healthcare
+              </div>
+              <h1 className="hero-title">
+                AI-Based Symptoms<br />
+                <span className="hero-gradient-text">Prediction System</span>
+              </h1>
+              <p className="hero-subtitle">
+                Analyze symptoms instantly, evaluate potential health conditions, and get AI-assisted clinical suggestions. Smooth, secure, and intuitive diagnostic modeling.
+              </p>
+              <div className="hero-actions">
+                <button 
+                  className="btn btn-primary hero-cta-btn" 
+                  onClick={() => document.getElementById('diagnosis-workspace')?.scrollIntoView({ behavior: 'smooth' })}
+                  id="start-diagnosis-cta"
+                >
+                  Start Diagnosis 🩺
+                </button>
+              </div>
+            </div>
+            
+            <div className="hero-illustration-side">
+              <div className="hero-illustration">
+                <svg viewBox="0 0 500 400" width="100%" height="100%" style={{ maxHeight: '340px' }} aria-hidden="true">
+                  <defs>
+                    <linearGradient id="tealGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stopColor="#14B8A6" />
+                      <stop offset="100%" stopColor="#2DD4BF" />
+                    </linearGradient>
+                    <filter id="softGlow" x="-15%" y="-15%" width="130%" height="130%">
+                      <feDropShadow dx="0" dy="6" stdDeviation="10" floodColor="#14B8A6" floodOpacity="0.08" />
+                    </filter>
+                  </defs>
+                  
+                  {/* Dashboard Frame */}
+                  <rect x="50" y="50" width="400" height="280" rx="16" fill="#FFFFFF" filter="url(#softGlow)" stroke="#CCFBF1" strokeWidth="2" />
+                  
+                  {/* Grid lines inside Dashboard */}
+                  <line x1="80" y1="120" x2="420" y2="120" stroke="#E6F4F1" strokeWidth="2" />
+                  <line x1="80" y1="180" x2="420" y2="180" stroke="#E6F4F1" strokeWidth="2" />
+                  <line x1="80" y1="240" x2="420" y2="240" stroke="#E6F4F1" strokeWidth="2" />
+                  
+                  {/* Header Elements */}
+                  <circle cx="85" cy="85" r="6" fill="#EF4444" />
+                  <circle cx="105" cy="85" r="6" fill="#F59E0B" />
+                  <circle cx="125" cy="85" r="6" fill="#22C55E" />
+                  <rect x="160" y="77" width="180" height="16" rx="8" fill="#F0FDFA" stroke="#CCFBF1" strokeWidth="1" />
+                  <rect x="180" y="81" width="100" height="8" rx="4" fill="#14B8A6" opacity="0.6" />
+                  
+                  {/* Pulse line / EKG */}
+                  <path d="M 80 180 L 140 180 L 160 140 L 180 220 L 200 160 L 220 190 L 240 180 L 300 180" 
+                        fill="none" stroke="url(#tealGrad)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+                        
+                  {/* Scanning circle indicator */}
+                  <circle cx="200" cy="160" r="8" fill="#FFFFFF" stroke="#14B8A6" strokeWidth="3" />
+                  
+                  {/* Diagnostic Charts */}
+                  <rect x="320" y="140" width="80" height="40" rx="8" fill="#F0FDFA" stroke="#CCFBF1" />
+                  <rect x="330" y="148" width="60" height="6" rx="3" fill="#14B8A6" />
+                  <rect x="330" y="160" width="40" height="6" rx="3" fill="#2DD4BF" />
+                  
+                  <rect x="320" y="195" width="80" height="40" rx="8" fill="#F0FDFA" stroke="#CCFBF1" />
+                  <rect x="330" y="203" width="50" height="6" rx="3" fill="#14B8A6" />
+                  <rect x="330" y="215" width="30" height="6" rx="3" fill="#EF4444" />
+                  
+                  {/* Floating Heart / Health Badge */}
+                  <g transform="translate(380, 70)">
+                    <circle cx="20" cy="20" r="24" fill="#FFFFFF" stroke="#CCFBF1" strokeWidth="2" filter="url(#softGlow)" />
+                    <path d="M 20 13 C 20 13 16 9 12 13 C 8 17 20 28 20 28 C 20 28 32 17 28 13 C 24 9 20 13 20 13 Z" fill="#EF4444" />
+                  </g>
+                  
+                  {/* Stethoscope illustration */}
+                  <g transform="translate(80, 230)">
+                    <path d="M 10 30 C 10 70 80 70 80 30" fill="none" stroke="#134E4A" strokeWidth="4" strokeLinecap="round" />
+                    <path d="M 45 52 L 45 80 C 45 90 70 90 70 110" fill="none" stroke="#134E4A" strokeWidth="4" />
+                    <circle cx="70" cy="110" r="12" fill="url(#tealGrad)" />
+                    {/* Ear tips */}
+                    <circle cx="10" cy="30" r="4" fill="#134E4A" />
+                    <circle cx="80" cy="30" r="4" fill="#134E4A" />
+                  </g>
+                  
+                  {/* AI Brain/Shield icon in upper left */}
+                  <g transform="translate(35, 90)">
+                    <rect x="0" y="0" width="48" height="48" rx="24" fill="#14B8A6" opacity="0.1" />
+                    <path d="M 24 10 L 36 15 L 36 25 C 36 34 24 40 24 40 C 24 40 12 34 12 25 L 12 15 Z" 
+                          fill="none" stroke="#14B8A6" strokeWidth="3" strokeLinejoin="round" />
+                    <path d="M 20 23 L 23 26 L 30 19" fill="none" stroke="#14B8A6" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+                  </g>
+                </svg>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ── Diagnosis Workspace Grid ── */}
+        <div className="diagnose-grid" id="diagnosis-workspace">
+          {/* ── LEFT: Input Panel ── */}
+          <div className="diagnose-input-panel">
+            {/* Demographics */}
+            <div className="glass-card animate-fadeInUp" style={{ animationDelay: '0.1s' }} id="demographics-card">
+              <h3 className="section-title">
+                <span className="section-icon">👤</span>
+                Patient Demographics
+              </h3>
+              <div className="demo-grid">
+                <div className="input-group">
+                  <label htmlFor="patient-age">Age</label>
+                  <input id="patient-age" type="number" className="input-field"
+                    placeholder="Enter age" min="0" max="120"
+                    value={age} onChange={(e) => setAge(e.target.value)} />
+                </div>
+                <div className="input-group">
+                  <label htmlFor="patient-gender">Gender</label>
+                  <select id="patient-gender" className="input-field"
+                    value={gender} onChange={(e) => setGender(e.target.value)}>
+                    <option value="0">Female</option>
+                    <option value="1">Male</option>
+                  </select>
+                </div>
+                <div className="input-group">
+                  <label htmlFor="model-select">AI Model</label>
+                  <select id="model-select" className="input-field"
+                    value={modelName} onChange={(e) => setModelName(e.target.value)}>
+                    {schema?.models?.map(m => (
+                      <option key={m} value={m}>{MODEL_LABELS[m] || m}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Symptom Selector */}
+            <div className="glass-card animate-fadeInUp" style={{ animationDelay: '0.2s' }} id="symptoms-card">
+              <h3 className="section-title">
+                <span className="section-icon">🩹</span>
+                Add Symptoms
+              </h3>
+              {schema && (
+                <SymptomPicker
+                  schema={schema}
+                  onAdd={addSymptom}
+                  existingNames={Object.keys(selectedSymptoms)}
+                />
+              )}
+            </div>
+
+            {/* Symptom Preview */}
+            {schema && selectedCount > 0 && (
+              <div className="glass-card animate-fadeInUp" style={{ animationDelay: '0.25s' }} id="preview-card">
+                <SymptomPreview
+                  symptoms={selectedSymptoms}
+                  schema={schema}
+                  onRemove={removeSymptom}
+                />
+              </div>
+            )}
+
+            {/* Error */}
+            {error && (
+              <div className="error-banner animate-fadeIn" id="error-banner">
+                <span className="error-icon">⚠️</span>
+                {error}
+                <button className="error-close" onClick={() => setError('')}>✕</button>
+              </div>
+            )}
+
+            {/* Run Diagnosis */}
+            <button className="btn btn-primary diagnose-btn" onClick={handlePredict}
+              disabled={loading} id="run-diagnosis-btn">
+              {loading
+                ? <><span className="spinner spinner-sm"></span> Analyzing...</>
+                : <><span className="diagnose-btn-icon">🔬</span> Run Diagnosis ({selectedCount} symptom{selectedCount !== 1 ? 's' : ''})</>}
+            </button>
+          </div>
+
+          {/* ── RIGHT: Results Panel ── */}
+          <div className="diagnose-results-panel">
+            {!result && !loading && (
+              <div className="glass-card results-placeholder animate-fadeInUp" id="results-placeholder">
+                <div className="placeholder-icon">🧬</div>
+                <h3>Results will appear here</h3>
+                <p>Select symptoms and run diagnosis to see AI predictions</p>
+                <div className="placeholder-steps">
+                  <div className="step"><span className="step-num">1</span> Enter patient info</div>
+                  <div className="step"><span className="step-num">2</span> Add symptoms</div>
+                  <div className="step"><span className="step-num">3</span> Run diagnosis</div>
+                </div>
+              </div>
+            )}
+
+            {loading && (
+              <div className="glass-card results-placeholder" id="results-loading">
+                <div className="spinner" style={{ width: 48, height: 48 }}></div>
+                <h3>Analyzing symptoms...</h3>
+                <p>Running ML inference pipeline</p>
+              </div>
+            )}
+
+            {result && (
+              <>
+                {/* Primary Result */}
+                <div className="glass-card result-card animate-fadeInUp" id="primary-result">
+                  <div className="result-header">
+                    <span className="result-badge">Primary Diagnosis</span>
+                    <span className="badge badge-info">{MODEL_LABELS[result.model_used]}</span>
+                  </div>
+                  <h2 className="result-disease">{result.predicted_disease}</h2>
+                  <div className="result-confidence">
+                    <div className="confidence-label">
+                      <span>Matching</span>
+                      <span style={{ color: getMatchingColor(result.confidence), fontWeight: 700 }}>
+                        {(result.confidence * 100).toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="confidence-bar">
+                      <div className="confidence-bar-fill"
+                        style={{
+                          width: `${result.confidence * 100}%`,
+                          background: `linear-gradient(90deg, ${getMatchingColor(result.confidence)}, ${getMatchingColor(result.confidence)}dd)`,
+                        }} />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Top Predictions */}
+                <div className="glass-card animate-fadeInUp" style={{ animationDelay: '0.15s' }} id="top-predictions">
+                  <h3 className="section-title">
+                    <span className="section-icon">📊</span>
+                    Top Predictions
+                  </h3>
+                  <div className="predictions-list">
+                    {result.top_predictions.map((tp, i) => (
+                      <div key={i} className="prediction-row animate-slideIn"
+                        style={{ animationDelay: `${i * 0.08}s` }}>
+                        <span className="pred-rank">#{i + 1}</span>
+                        <span className="pred-name">{tp.disease}</span>
+                        <div className="pred-bar-wrap">
+                          <div className="confidence-bar" style={{ flex: 1 }}>
+                            <div className="confidence-bar-fill"
+                              style={{
+                                width: `${tp.probability * 100}%`,
+                                background: i === 0 ? 'var(--accent-gradient)' : '#9ca3af',
+                              }} />
+                          </div>
+                          <span className="pred-pct">{(tp.probability * 100).toFixed(1)}%</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Recommendation */}
+                <div className="glass-card animate-fadeInUp" style={{ animationDelay: '0.3s' }} id="recommendation">
+                  <h3 className="section-title">
+                    <span className="section-icon">💡</span>
+                    Recommendation &amp; Risk Level
+                  </h3>
+                  <p style={{ color: 'var(--text-secondary)', lineHeight: 1.8, marginBottom: '12px' }}>{result.recommendation}</p>
+                  {result.metadata && (
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <span className="badge badge-accent">🏥 Specialist: {result.metadata.specialist}</span>
+                      <span className={`badge ${result.metadata.emergency ? 'badge-danger' : 'badge-success'}`}>
+                        {result.metadata.emergency ? '🚨 Emergency: Seek Immediate Care' : '✅ Non-Emergency / General Care'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Report */}
+                <div className="glass-card animate-fadeInUp" style={{ animationDelay: '0.4s' }} id="report-section">
+                  <h3 className="section-title">
+                    <span className="section-icon">📄</span>
+                    Medical Report
+                    {!user && <span className="badge badge-warning" style={{ marginLeft: 'auto', fontSize: '0.6rem' }}>Login Required</span>}
+                  </h3>
+                  {!reportStatus ? (
+                    <button className="btn btn-secondary report-btn" onClick={handleGenerateReport}
+                      id="generate-report-btn">
+                      <span>📋</span>
+                      Generate PDF Report
+                      {!user && <span className="report-lock">🔒</span>}
+                    </button>
+                  ) : reportStatus.status === 'completed' ? (
+                    <button onClick={handleDownload} className="btn btn-primary report-btn" id="download-report-btn">
+                      <span>📥</span>
+                      Download Report
+                    </button>
+                  ) : reportStatus.status === 'failed' ? (
+                    <p style={{ color: 'var(--danger)' }}>Report generation failed. Please try again.</p>
+                  ) : (
+                    <div className="report-generating">
+                      <span className="spinner spinner-sm"></span>
+                      <span>Generating report...</span>
+                      <div className="report-progress-bar">
+                        <div className="report-progress-fill"></div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Disclaimer */}
+                <div className="disclaimer-box animate-fadeInUp" style={{ animationDelay: '0.5s' }}>
+                  ⚠️ This is a diagnostic support tool only. It is NOT a medical diagnosis or prescription.
+                  Always consult a qualified healthcare professional.
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* ── ABOUT THE SYSTEM SECTION ── */}
+        <div className="homepage-section animate-fadeInUp" id="about-section" style={{ animationDelay: '0.4s' }}>
+          <h2 className="homepage-section-title">About the System</h2>
+          <div className="glass-card info-section-card">
+            <div className="info-text">
+              <p>
+                The <strong>AI-Based Symptoms Prediction System</strong> is a state-of-the-art diagnostic support tool designed to analyze patient symptoms and provide immediate preliminary disease predictions using machine learning models.
+              </p>
+              <p>
+                By training on extensive clinical records and disease association matrices, our engine cross-references the patient's symptoms (including optional descriptors like intensity and precise location) with known disease vectors. This system aims to support clinical trainees and patient education, helping individuals identify the appropriate medical specialists they should consult.
+              </p>
+            </div>
+            <div className="info-stats">
+              <div className="stat-pill">
+                <span className="stat-num">98%</span>
+                <span className="stat-label">Model Accuracy</span>
+              </div>
+              <div className="stat-pill">
+                <span className="stat-num">120+</span>
+                <span className="stat-label">Symptom Definitions</span>
+              </div>
+              <div className="stat-pill">
+                <span className="stat-num">6+</span>
+                <span className="stat-label">ML Core Algorithms</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ── FEATURES SECTION ── */}
+        <div className="homepage-section animate-fadeInUp" id="features-section" style={{ animationDelay: '0.45s' }}>
+          <h2 className="homepage-section-title">System Features</h2>
+          <div className="features-grid">
+            <div className="feature-card glass-card">
+              <div className="feature-icon">🧠</div>
+              <h3>Advanced ML Frameworks</h3>
+              <p>Harness multiple model inferences such as Random Forest, XGBoost, and K-Nearest Neighbors to check diagnostic probabilities.</p>
+            </div>
+            <div className="feature-card glass-card">
+              <div className="feature-icon">🩹</div>
+              <h3>Detailed Symptom Profiling</h3>
+              <p>Specify severity metrics (Mild, Moderate, Severe), specific location coordinates, and custom burning or sharp descriptors.</p>
+            </div>
+            <div className="feature-card glass-card">
+              <div className="feature-icon">🏥</div>
+              <h3>Specialist Matchmaking</h3>
+              <p>Get immediate guidance pointing to the specific department or doctor you need (e.g. Cardiologist, Neurologist, Dermatologist).</p>
+            </div>
+            <div className="feature-card glass-card">
+              <div className="feature-icon">📄</div>
+              <h3>PDF Clinical Reports</h3>
+              <p>Registered users can instantly package their diagnostic profile, prediction probabilities, and precautions into a neat PDF.</p>
+            </div>
+          </div>
+        </div>
+
+        {/* ── CONTACT INFORMATION SECTION ── */}
+        <div className="homepage-section animate-fadeInUp" id="contact-section" style={{ animationDelay: '0.5s' }}>
+          <h2 className="homepage-section-title">Contact Information</h2>
+          <div className="contact-grid">
+            <div className="contact-card glass-card">
+              <div className="contact-icon-wrapper">📍</div>
+              <div className="contact-details">
+                <h4>Research Laboratory</h4>
+                <p>Medical Informatics Division, Department of Computer Science, Campus West</p>
+              </div>
+            </div>
+            <div className="contact-card glass-card">
+              <div className="contact-icon-wrapper">📧</div>
+              <div className="contact-details">
+                <h4>Project Support Email</h4>
+                <p>support@symptompredict.ai</p>
+              </div>
+            </div>
+            <div className="contact-card glass-card">
+              <div className="contact-icon-wrapper">📞</div>
+              <div className="contact-details">
+                <h4>Helpline &amp; Inquiry</h4>
+                <p>+1 (555) 019-2834 (Monday - Friday, 9:00 AM - 5:00 PM EST)</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ── FOOTER SECTION ── */}
+        <footer className="diagnose-footer">
+          <div className="footer-container">
+            <div className="footer-brand">
+              <span className="footer-brand-icon">🩺</span>
+              SymptomPredict AI
+            </div>
+            <p className="footer-tagline">
+              Intelligent diagnostics powered by modern Machine Learning. Academic Mini Project, Department of CSE.
+            </p>
+            <div className="footer-meta">
+              <span>Stack: React, Vite, FastAPI, Python, Scikit-Learn</span>
+              <span>•</span>
+              <span>Disclaimer: NOT a substitute for formal professional medical consultation.</span>
+            </div>
+            <div className="footer-divider"></div>
+            <p className="footer-copyright">
+              &copy; {new Date().getFullYear()} AI-Based Symptoms Prediction System. All rights reserved.
+            </p>
+          </div>
+        </footer>
+      </div>
+
+      {/* Login Modal */}
+      {showLoginModal && (
+        <LoginModal
+          onClose={() => { setShowLoginModal(false); setPendingAction(null); }}
+          onSuccess={handleLoginSuccess}
+          message="Sign in to generate your medical report"
+        />
+      )}
+    </div>
+  );
+}
+```
+
+```diff:HistoryPage.jsx
+import { useState, useEffect } from 'react';
+import { predictAPI } from '../api';
+import { Link } from 'react-router-dom';
+import './HistoryPage.css';
+
+export default function HistoryPage() {
+  const [predictions, setPredictions] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    predictAPI.getHistory()
+      .then(res => {
+        setPredictions(res.data);
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  }, []);
+
+  const getConfidenceColor = (conf) => {
+    if (conf >= 0.7) return 'var(--success)';
+    if (conf >= 0.4) return 'var(--warning)';
+    return 'var(--danger)';
+  };
+
+  if (loading) {
+    return (
+      <div className="page">
+        <div className="container loading-container">
+          <div className="spinner"></div>
+          <p>Loading history...</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page">
+      <div className="container">
+        <div className="history-header animate-fadeInUp" id="history-header">
+          <div className="history-badge">
+            <span className="history-badge-icon">📋</span>
+            Your Diagnostics
+          </div>
+          <h1>Prediction History</h1>
+          <p>Review your past diagnostic assessments and results</p>
+        </div>
+
+        {predictions.length === 0 ? (
+          <div className="glass-card history-empty animate-fadeInUp" id="history-empty">
+            <div className="history-empty-icon">🔬</div>
+            <h3>No predictions yet</h3>
+            <p>Run your first diagnosis to see results here</p>
+            <Link to="/" className="btn btn-primary" style={{ marginTop: 16 }} id="start-diagnosis-link">
+              Start Diagnosis
+            </Link>
+          </div>
+        ) : (
+          <div className="history-list" id="history-list">
+            {predictions.map((pred, i) => (
+              <div key={pred.id}
+                className="glass-card history-item animate-fadeInUp"
+                style={{ animationDelay: `${i * 0.05}s` }}>
+                <div className="history-item-main">
+                  <div className="history-item-left">
+                    <h3 className="history-disease">{pred.predicted_disease}</h3>
+                    <div className="history-meta">
+                      <span className="badge badge-accent">
+                        {pred.model_used.replace(/_/g, ' ')}
+                      </span>
+                      <span className="history-date">
+                        {new Date(pred.timestamp).toLocaleDateString('en-US', {
+                          year: 'numeric', month: 'short', day: 'numeric',
+                          hour: '2-digit', minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="history-confidence">
+                    <span className="history-conf-value" style={{ color: getConfidenceColor(pred.confidence) }}>
+                      {(pred.confidence * 100).toFixed(1)}%
+                    </span>
+                    <span className="history-conf-label">confidence</span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+===
+import { useState, useEffect } from 'react';
+import { predictAPI } from '../api';
+import { Link } from 'react-router-dom';
+import './HistoryPage.css';
+
+export default function HistoryPage() {
+  const [predictions, setPredictions] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    predictAPI.getHistory()
+      .then(res => {
+        setPredictions(res.data);
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  }, []);
+
+  const getMatchingColor = (conf) => {
+    if (conf >= 0.7) return 'var(--success)';
+    if (conf >= 0.4) return 'var(--warning)';
+    return 'var(--danger)';
+  };
+
+  if (loading) {
+    return (
+      <div className="page">
+        <div className="container loading-container">
+          <div className="spinner"></div>
+          <p>Loading history...</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page">
+      <div className="container">
+        <div className="history-header animate-fadeInUp" id="history-header">
+          <div className="history-badge">
+            <span className="history-badge-icon">📋</span>
+            Your Diagnostics
+          </div>
+          <h1>Prediction History</h1>
+          <p>Review your past diagnostic assessments and results</p>
+        </div>
+
+        {predictions.length === 0 ? (
+          <div className="glass-card history-empty animate-fadeInUp" id="history-empty">
+            <div className="history-empty-icon">🔬</div>
+            <h3>No predictions yet</h3>
+            <p>Run your first diagnosis to see results here</p>
+            <Link to="/" className="btn btn-primary" style={{ marginTop: 16 }} id="start-diagnosis-link">
+              Start Diagnosis
+            </Link>
+          </div>
+        ) : (
+          <div className="history-list" id="history-list">
+            {predictions.map((pred, i) => (
+              <div key={pred.id}
+                className="glass-card history-item animate-fadeInUp"
+                style={{ animationDelay: `${i * 0.05}s` }}>
+                <div className="history-item-main">
+                  <div className="history-item-left">
+                    <h3 className="history-disease">{pred.predicted_disease}</h3>
+                    <div className="history-meta">
+                      <span className="badge badge-accent">
+                        {pred.model_used.replace(/_/g, ' ')}
+                      </span>
+                      <span className="history-date">
+                        {new Date(pred.timestamp).toLocaleDateString('en-US', {
+                          year: 'numeric', month: 'short', day: 'numeric',
+                          hour: '2-digit', minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="history-confidence">
+                    <span className="history-conf-value" style={{ color: getMatchingColor(pred.confidence) }}>
+                      {(pred.confidence * 100).toFixed(1)}%
+                    </span>
+                    <span className="history-conf-label">matching</span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+```
+
+**What changed:**
+- `getConfidenceColor()` → `getMatchingColor()` in both files
+- Display label `Confidence` → `Matching` in DiagnosePage
+- Display label `confidence` → `matching` in HistoryPage
+- Removed `knn: 'K-Nearest Neighbors'` from `MODEL_LABELS`
+
+### Backend KNN Removal
+
+```diff:loader.py
+"""
+Diagnosis AI — ML Model Loader
+Lazy-loads trained models and artifacts from saved_artifacts/.
+Models are cached in memory after first load to avoid repeated disk I/O.
+"""
+
+import json
+import pickle
+import joblib
+import logging
+from pathlib import Path
+from typing import Any, Optional
+
+from app.config import settings
+
+logger = logging.getLogger("diagnosis_ai.loader")
+
+# ── In-memory cache ──────────────────────────────────────
+
+_models_cache: dict[str, Any] = {}
+_label_encoder = None
+_string_encoders = None
+_feature_columns = None
+_symptom_schema = None
+_disease_metadata = None
+_feature_importances = None
+
+# Supported model names → file mapping
+MODEL_FILES = {
+    "random_forest": "random_forest.pkl",
+    "xgboost": "xgboost.pkl",
+    "decision_tree": "decision_tree.pkl",
+    "knn": "knn.pkl",
+    "logistic_regression": "logistic_regression.pkl",
+    "naive_bayes": "naive_bayes.pkl",
+}
+
+
+def _artifacts_dir() -> Path:
+    """Get the absolute path to saved_artifacts/."""
+    return settings.artifacts_path
+
+
+def _load_pickle(filename: str) -> Any:
+    """Load a pickle file from artifacts directory."""
+    filepath = _artifacts_dir() / filename
+    if not filepath.exists():
+        raise FileNotFoundError(f"Artifact not found: {filepath}")
+    return joblib.load(filepath)
+
+
+def _load_json(filename: str) -> dict:
+    """Load a JSON file from artifacts directory."""
+    filepath = _artifacts_dir() / filename
+    if not filepath.exists():
+        raise FileNotFoundError(f"Artifact not found: {filepath}")
+    with open(filepath, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+# ── Public Loaders ────────────────────────────────────────
+
+def get_model(model_name: str) -> Any:
+    """
+    Lazy-load and cache a trained ML model.
+    Returns the sklearn/xgboost model object.
+    """
+    if model_name not in MODEL_FILES:
+        raise ValueError(f"Unknown model: {model_name}. Available: {list(MODEL_FILES.keys())}")
+
+    if model_name not in _models_cache:
+        logger.info(f"Loading model: {model_name}...")
+        _models_cache[model_name] = _load_pickle(MODEL_FILES[model_name])
+        logger.info(f"Model '{model_name}' loaded successfully.")
+
+    return _models_cache[model_name]
+
+
+def get_label_encoder():
+    """Load the disease label encoder."""
+    global _label_encoder
+    if _label_encoder is None:
+        logger.info("Loading label encoder...")
+        _label_encoder = _load_pickle("label_encoder.pkl")
+    return _label_encoder
+
+
+def get_string_encoders() -> dict:
+    """Load string encoders for categorical symptom fields."""
+    global _string_encoders
+    if _string_encoders is None:
+        logger.info("Loading string encoders...")
+        _string_encoders = _load_pickle("string_encoders.pkl")
+    return _string_encoders
+
+
+def get_feature_columns() -> list[str]:
+    """Load the ordered list of feature column names used during training."""
+    global _feature_columns
+    if _feature_columns is None:
+        logger.info("Loading feature columns...")
+        _feature_columns = _load_pickle("feature_columns.pkl")
+    return _feature_columns
+
+
+def get_symptom_schema() -> dict:
+    """Load symptom schema defining which fields each symptom has."""
+    global _symptom_schema
+    if _symptom_schema is None:
+        logger.info("Loading symptom schema...")
+        _symptom_schema = _load_json("symptom_schema.json")
+    return _symptom_schema
+
+
+def get_disease_metadata() -> dict:
+    """Load disease metadata (severity, specialist, recommendations)."""
+    global _disease_metadata
+    if _disease_metadata is None:
+        logger.info("Loading disease metadata...")
+        _disease_metadata = _load_json("disease_metadata.json")
+    return _disease_metadata
+
+
+def get_feature_importances() -> dict:
+    """Load feature importance scores per model."""
+    global _feature_importances
+    if _feature_importances is None:
+        logger.info("Loading feature importances...")
+        _feature_importances = _load_json("feature_importances.json")
+    return _feature_importances
+
+
+def get_available_models() -> list[str]:
+    """Return list of model names that have files on disk."""
+    available = []
+    for name, filename in MODEL_FILES.items():
+        if (_artifacts_dir() / filename).exists():
+            available.append(name)
+    return available
+
+
+def get_disease_classes() -> list[str]:
+    """Return all disease class names from the label encoder."""
+    le = get_label_encoder()
+    return list(le.classes_)
+
+
+def preload_essentials():
+    """
+    Preload lightweight artifacts at startup.
+    Does NOT load large model files — those are lazy-loaded on first prediction.
+    """
+    logger.info("Preloading essential artifacts...")
+    get_feature_columns()
+    get_label_encoder()
+    get_string_encoders()
+    get_symptom_schema()
+    get_disease_metadata()
+    logger.info(
+        f"Essentials loaded: {len(get_feature_columns())} features, "
+        f"{len(get_disease_classes())} diseases, "
+        f"{len(get_symptom_schema())} symptoms"
+    )
+===
+"""
+Diagnosis AI — ML Model Loader
+Lazy-loads trained models and artifacts from saved_artifacts/.
+Models are cached in memory after first load to avoid repeated disk I/O.
+"""
+
+import json
+import pickle
+import joblib
+import logging
+from pathlib import Path
+from typing import Any, Optional
+
+from app.config import settings
+
+logger = logging.getLogger("diagnosis_ai.loader")
+
+# ── In-memory cache ──────────────────────────────────────
+
+_models_cache: dict[str, Any] = {}
+_label_encoder = None
+_string_encoders = None
+_feature_columns = None
+_symptom_schema = None
+_disease_metadata = None
+_feature_importances = None
+
+# Supported model names → file mapping
+MODEL_FILES = {
+    "random_forest": "random_forest.pkl",
+    "xgboost": "xgboost.pkl",
+    "decision_tree": "decision_tree.pkl",
+    "logistic_regression": "logistic_regression.pkl",
+    "naive_bayes": "naive_bayes.pkl",
+}
+
+
+def _artifacts_dir() -> Path:
+    """Get the absolute path to saved_artifacts/."""
+    return settings.artifacts_path
+
+
+def _load_pickle(filename: str) -> Any:
+    """Load a pickle file from artifacts directory."""
+    filepath = _artifacts_dir() / filename
+    if not filepath.exists():
+        raise FileNotFoundError(f"Artifact not found: {filepath}")
+    return joblib.load(filepath)
+
+
+def _load_json(filename: str) -> dict:
+    """Load a JSON file from artifacts directory."""
+    filepath = _artifacts_dir() / filename
+    if not filepath.exists():
+        raise FileNotFoundError(f"Artifact not found: {filepath}")
+    with open(filepath, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+# ── Public Loaders ────────────────────────────────────────
+
+def get_model(model_name: str) -> Any:
+    """
+    Lazy-load and cache a trained ML model.
+    Returns the sklearn/xgboost model object.
+    """
+    if model_name not in MODEL_FILES:
+        raise ValueError(f"Unknown model: {model_name}. Available: {list(MODEL_FILES.keys())}")
+
+    if model_name not in _models_cache:
+        logger.info(f"Loading model: {model_name}...")
+        _models_cache[model_name] = _load_pickle(MODEL_FILES[model_name])
+        logger.info(f"Model '{model_name}' loaded successfully.")
+
+    return _models_cache[model_name]
+
+
+def get_label_encoder():
+    """Load the disease label encoder."""
+    global _label_encoder
+    if _label_encoder is None:
+        logger.info("Loading label encoder...")
+        _label_encoder = _load_pickle("label_encoder.pkl")
+    return _label_encoder
+
+
+def get_string_encoders() -> dict:
+    """Load string encoders for categorical symptom fields."""
+    global _string_encoders
+    if _string_encoders is None:
+        logger.info("Loading string encoders...")
+        _string_encoders = _load_pickle("string_encoders.pkl")
+    return _string_encoders
+
+
+def get_feature_columns() -> list[str]:
+    """Load the ordered list of feature column names used during training."""
+    global _feature_columns
+    if _feature_columns is None:
+        logger.info("Loading feature columns...")
+        _feature_columns = _load_pickle("feature_columns.pkl")
+    return _feature_columns
+
+
+def get_symptom_schema() -> dict:
+    """Load symptom schema defining which fields each symptom has."""
+    global _symptom_schema
+    if _symptom_schema is None:
+        logger.info("Loading symptom schema...")
+        _symptom_schema = _load_json("symptom_schema.json")
+    return _symptom_schema
+
+
+def get_disease_metadata() -> dict:
+    """Load disease metadata (severity, specialist, recommendations)."""
+    global _disease_metadata
+    if _disease_metadata is None:
+        logger.info("Loading disease metadata...")
+        _disease_metadata = _load_json("disease_metadata.json")
+    return _disease_metadata
+
+
+def get_feature_importances() -> dict:
+    """Load feature importance scores per model."""
+    global _feature_importances
+    if _feature_importances is None:
+        logger.info("Loading feature importances...")
+        _feature_importances = _load_json("feature_importances.json")
+    return _feature_importances
+
+
+def get_available_models() -> list[str]:
+    """Return list of model names that have files on disk."""
+    available = []
+    for name, filename in MODEL_FILES.items():
+        if (_artifacts_dir() / filename).exists():
+            available.append(name)
+    return available
+
+
+def get_disease_classes() -> list[str]:
+    """Return all disease class names from the label encoder."""
+    le = get_label_encoder()
+    return list(le.classes_)
+
+
+def preload_essentials():
+    """
+    Preload lightweight artifacts at startup.
+    Does NOT load large model files — those are lazy-loaded on first prediction.
+    """
+    logger.info("Preloading essential artifacts...")
+    get_feature_columns()
+    get_label_encoder()
+    get_string_encoders()
+    get_symptom_schema()
+    get_disease_metadata()
+    logger.info(
+        f"Essentials loaded: {len(get_feature_columns())} features, "
+        f"{len(get_disease_classes())} diseases, "
+        f"{len(get_symptom_schema())} symptoms"
+    )
+```
+
+**What changed:** Removed `"knn": "knn.pkl"` from `MODEL_FILES` dict. The `get_available_models()` function auto-detects which models exist on disk, so KNN simply won't appear in API responses.
+
+### Optimized Dockerfiles
+
+```diff:Dockerfile
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install python dependencies
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy application code
+COPY . .
+
+# Create reports and artifacts directories
+RUN mkdir -p generated_reports saved_artifacts
+
+# Expose port
+EXPOSE 8000
+
+# Command to run the application
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+===
+FROM python:3.11-slim
+
+# Prevent Python from writing .pyc files and enable unbuffered output
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python dependencies
+COPY requirements.txt .
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt
+
+# Copy application code
+COPY . .
+
+# Create necessary directories
+RUN mkdir -p generated_reports saved_artifacts
+
+# Create non-root user for security
+RUN addgroup --system appuser && \
+    adduser --system --ingroup appuser appuser && \
+    chown -R appuser:appuser /app
+USER appuser
+
+# Expose port
+EXPOSE 8000
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')" || exit 1
+
+# Run with uvicorn
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+```
+
+**Backend Dockerfile improvements:**
+- Added `PYTHONDONTWRITEBYTECODE=1` and `PYTHONUNBUFFERED=1`
+- Added `--no-install-recommends` for smaller image
+- Removed unused `libpq-dev`
+- Added non-root `appuser` for security
+- Added `HEALTHCHECK` instruction
+
+```diff:Dockerfile
+FROM node:20-alpine
+
+WORKDIR /app
+
+# Copy package files first for better layer caching
+COPY package.json package-lock.json ./
+
+# Install dependencies
+RUN npm ci
+
+# Copy the rest of the application
+COPY . .
+
+# Expose Vite dev server port
+EXPOSE 5173
+
+# Run Vite dev server, bound to all interfaces so Docker can forward it
+CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
+===
+# ═══════════════════════════════════════════════════
+#  Stage 1: Build the React app
+# ═══════════════════════════════════════════════════
+FROM node:20-alpine AS builder
+
+WORKDIR /app
+
+# Copy package files first for better layer caching
+COPY package.json package-lock.json ./
+
+# Install dependencies
+RUN npm ci
+
+# Copy source code
+COPY . .
+
+# Build argument for API URL (injected at build time)
+ARG VITE_API_URL=http://localhost:8000/api
+ENV VITE_API_URL=$VITE_API_URL
+
+# Build the production bundle
+RUN npm run build
+
+# ═══════════════════════════════════════════════════
+#  Stage 2: Serve with Nginx
+# ═══════════════════════════════════════════════════
+FROM nginx:alpine AS production
+
+# Copy custom Nginx config for SPA routing
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+
+# Copy built assets from builder stage
+COPY --from=builder /app/dist /usr/share/nginx/html
+
+# Expose port 80
+EXPOSE 80
+
+# Nginx runs as daemon by default
+CMD ["nginx", "-g", "daemon off;"]
+
+```
+
+**Frontend Dockerfile — complete rewrite to multi-stage:**
+- **Stage 1** (`node:20-alpine`): Builds the Vite React app
+- **Stage 2** (`nginx:alpine`): Serves static files (~40 MB final image vs ~1 GB)
+- `VITE_API_URL` injected as build arg
+
+### New Files Created
+
+| File | Purpose |
+|---|---|
+| [nginx.conf](file:///d:/disease_predictor/frontend/nginx.conf) | SPA routing, static asset caching, security headers, gzip |
+| [docker-compose.prod.yml](file:///d:/disease_predictor/docker-compose.prod.yml) | Production compose with resource limits, env validation, logging |
+| [.env.example](file:///d:/disease_predictor/backend/.env.example) | Env var template (committed to git) |
+| [deploy.yml](file:///d:/disease_predictor/.github/workflows/deploy.yml) | GitHub Actions CI/CD pipeline |
+| [notebooks/README.md](file:///d:/disease_predictor/notebooks/README.md) | Notebooks directory with model metrics |
+| [.gitattributes](file:///d:/disease_predictor/.gitattributes) | Git LFS tracking for `*.pkl` files |
+
+### Updated Config Files
+
+| File | Key Changes |
+|---|---|
+| [.gitignore](file:///d:/disease_predictor/.gitignore) | Comprehensive coverage: Python, Node, Docker, IDE, OS, DB, reports |
+| [docker-compose.yml](file:///d:/disease_predictor/docker-compose.yml) | Named volumes, frontend port 80 (Nginx), build args |
+| [backend/.dockerignore](file:///d:/disease_predictor/backend/.dockerignore) | Excludes caches, reports, KNN, tests, docs |
+| [frontend/.dockerignore](file:///d:/disease_predictor/frontend/.dockerignore) | Excludes node_modules, dist, env, docs |
+| [README.md](file:///d:/disease_predictor/README.md) | Full rewrite with architecture, API ref, GCP deploy guide |
+
+### Files Deleted
+
+| File | Size | Reason |
+|---|---|---|
+| `backend/saved_artifacts/knn.pkl` | 1.52 GB | Worst model by every metric |
+| `frontend.zip` | 26 MB | Archive, not source code |
+| `frontend_redesigned.zip` | 72 KB | Already extracted |
+| `frontend_redesigned_temp/` | — | Temp directory |
+| `backend/diagnosisai.db` | 108 KB | Regenerated at startup |
+| `backend/generated_reports/*.pdf` | 12 files | Generated artifacts |
+| `backend/.gitignore` | — | Redundant (root covers all) |
+| `frontend/.gitignore` | — | Redundant (root covers all) |
+
+---
+
+## Verification
+
+- ✅ Git LFS installed and tracking `*.pkl` files
+- ✅ `.gitattributes` created with `*.pkl filter=lfs diff=lfs merge=lfs -text`
+- ✅ `git status` shows no KNN, no zips, no temp dirs
+- ✅ Model files appear as untracked (ready for `git add` with LFS)
+- ✅ All backend code still references `confidence` internally (API field unchanged)
+- ✅ Frontend displays "Matching" instead of "Confidence" (UI-only change)
+- ✅ KNN removed from both `MODEL_FILES` (backend) and `MODEL_LABELS` (frontend)
+
+---
+
+## What To Do Next
+
+```bash
+# 1. Verify docker-compose is valid
+docker compose -f docker-compose.yml config
+docker compose -f docker-compose.prod.yml config
+
+# 2. Add all files and commit
+git add .
+git commit -m "feat: production deployment prep - Dockerfiles, CI/CD, README, cleanup"
+
+# 3. Push to GitHub (LFS will handle model files)
+git remote add origin https://github.com/YOUR_USERNAME/Disease_Predictor.git
+git push -u origin main
+
+# 4. Set up GitHub Secrets (see README for details)
+# GCP_PROJECT_ID, GCP_SA_KEY, GCP_REGION, SECRET_KEY
+```

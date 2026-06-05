@@ -1,0 +1,51 @@
+# ══════════════════════════════════════════════════
+#  Diagnosis AI — Development Docker Compose
+# ══════════════════════════════════════════════════
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=sqlite:///./diagnosisai.db
+      - SECRET_KEY=diagnosis-ai-super-secret-key-change-in-production-2024
+      - ALGORITHM=HS256
+      - ACCESS_TOKEN_EXPIRE_MINUTES=60
+      - CORS_ORIGINS=http://localhost:5173,http://localhost:3000,http://localhost
+      - ARTIFACTS_DIR=saved_artifacts
+      - REPORTS_DIR=generated_reports
+    volumes:
+      - model_artifacts:/app/saved_artifacts
+      - report_data:/app/generated_reports
+      - backend_data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: http://localhost:8000/api
+    ports:
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  model_artifacts:
+    name: diagnosisai_models
+  report_data:
+    name: diagnosisai_reports
+  backend_data:
+    name: diagnosisai_data

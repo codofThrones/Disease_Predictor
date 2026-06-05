@@ -1,0 +1,31 @@
+# ── Dependencies (reinstalled in container) ──
+node_modules/
+
+# ── Build output (rebuilt in container) ──
+dist/
+
+# ── Git ──
+.git
+.gitignore
+.gitattributes
+
+# ── IDE ──
+.vscode/
+.idea/
+
+# ── Environment ──
+.env
+.env.*
+
+# ── Documentation ──
+*.md
+
+# ── Docker (prevent recursive copy) ──
+Dockerfile
+docker-compose*.yml
+
+# ── Logs ──
+*.log
+
+# ── Lint cache ──
+.eslintcache
