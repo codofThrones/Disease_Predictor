@@ -309,7 +309,3 @@ Push to `main` branch triggers the GitHub Actions workflow at `.github/workflows
 This project is an academic mini-project for the Department of Computer Science & Engineering.
 
 ---
-
-<div align="center">
-  <strong>Built with ❤️ using FastAPI, React, and scikit-learn</strong>
-</div>
